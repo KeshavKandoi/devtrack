@@ -228,36 +228,19 @@ function spelledNumbers(text: string): SpelledNumber[] {
 }
 
 function percentageAfter(text: string, end: number): string | undefined {
-  return /^(?:\s*%|(?:\s+|-)per\s*cent\b)/i.exec(text.slice(end))?.[0];
+  return /^(?:\s*%|(?:\s+|-)per\s*cent\b(?!-encod(?:ed|ing)\b))/i.exec(
+    text.slice(end)
+  )?.[0];
 }
 
-// Read the entire decimal before either number scanner can pick up its tail.
-const numberWords = [
-  ...SPELLED_ONES.keys(),
-  ...SPELLED_TENS.keys(),
-  ...SPELLED_SCALES.keys(),
-  "hundred(?:[\\s-]+and)?",
-].join("|");
-const numberToken = String.raw`(?:\d+(?:\.\d+)?|${numberWords})`;
-const DECIMAL_PERCENT = new RegExp(
-  String.raw`\b((?:${numberToken}[\s-]+)*)point\b((?:[\s-]+(?:${numberToken}|point|oh|and))*)(?:\s*%|(?:[\s-]+|(?<=\d))per\s*cent\b)`,
-  "gi"
-);
-
+// Only individual digits are unambiguous after "point". Keep leading zeros.
 function decimalPercentageValue(
-  whole: string,
+  whole: number,
   fraction: string
 ): number | undefined {
-  if (!whole || !fraction) return undefined;
-  const integer = /^\d+$/.test(whole)
-    ? Number(whole)
-    : spelledNumbers(whole).find((n) => n.phrase === whole)?.value;
-  if (!Number.isSafeInteger(integer)) return undefined;
-
-  // Keep leading zeros. "point twenty-five" is ambiguous, so reject the
-  // expression rather than treating its last word as evidence for 25%.
+  if (!Number.isSafeInteger(whole) || !fraction) return undefined;
   let digits = "";
-  for (const word of fraction.split(/[\s-]+/)) {
+  for (const word of fraction.toLowerCase().split(/[\s-]+/)) {
     if (/^\d+$/.test(word)) {
       digits += word;
     } else {
@@ -266,33 +249,88 @@ function decimalPercentageValue(
       digits += digit;
     }
   }
-  const value = Number(`${integer}.${digits}`);
-  return Number.isFinite(value) ? value : undefined;
+  return Number(`${whole}.${digits}`);
 }
 
-function decimalPercentages(
+// Scan once between units. Mask the entire decimal, even when invalid, so
+// neither the numeric nor the spelled scanner can reuse its fractional tail.
+function scanDecimalPercentages(
   text: string,
   visit: (phrase: string, value?: number) => void
 ): string {
-  if (!/\bpoint\b/i.test(text) || !/%|per\s*cent\b/i.test(text)) return text;
-  return text.replace(
-    DECIMAL_PERCENT,
-    (phrase, whole: string, fraction: string) => {
-      visit(
-        phrase,
-        decimalPercentageValue(
-          whole.toLowerCase().replace(/[\s-]+$/, ""),
-          fraction.toLowerCase().replace(/^[\s-]+/, "")
-        )
-      );
-      // Mask even unsupported expressions, preserving offsets for the other scans.
-      return ".".repeat(phrase.length);
+  // Normalize digit hyphens once for both scans, as in "30-day".
+  text = text.replace(/(\d)-(?=[a-z])/gi, "$1 ");
+  if (!/%|per\s*cent\b/i.test(text)) return text;
+  // Keep offsets intact when joining compound number words.
+  text = text.replace(/(?<=[a-z])[\u2010-\u2014\u2212](?=[a-z])/gi, "-");
+  if (!/\bpoint\b/i.test(text)) return text;
+
+  // Consume even broken grouping as one token before validating the integer.
+  const wholes = new Map<number, Pick<SpelledNumber, "index" | "value">>();
+  for (const n of spelledNumbers(text)) wholes.set(n.end, n);
+  for (const m of text.matchAll(/(?<![\w.#/])\d+(?:(?:,+[ \t]*|\.+)\d+)*/g)) {
+    const digits = m[0];
+    const valid = /^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(digits);
+    wholes.set(m.index + digits.length, {
+      index: m.index,
+      value: valid ? toNumber(digits) : NaN,
+    });
+  }
+
+  let candidate: { start: number; end: number; whole?: number } | undefined;
+  let previous = 0;
+  let offset = 0;
+  const parts: string[] = [];
+  for (const token of text.matchAll(
+    /\bpoint\b|%|(?<![a-z])per\s*cent\b(?!-encod(?:ed|ing)\b)|[;!?]|\.(?=\s+[a-z])/gi
+  )) {
+    const index = token.index;
+    if (token[0].toLowerCase() === "point") {
+      // Never restart an invalid "five point five point five" at its tail.
+      if (candidate) continue;
+      let end = index;
+      while (end && /[\s-]/.test(text[end - 1])) end--;
+      const whole = wholes.get(end);
+      // Distinguish a temporal phrase from the start of a decimal.
+      const prefix = text.slice(previous, index);
+      previous = index;
+      if (/\bat\s+one\s+$/i.test(prefix)) continue;
+      if (
+        !whole &&
+        end &&
+        /[a-z]/i.test(text[end - 1]) &&
+        !/\bby\s+$/i.test(prefix)
+      )
+        continue;
+      candidate = {
+        start: whole?.index ?? index,
+        end: index + token[0].length,
+        whole: whole?.value,
+      };
+      continue;
     }
-  );
+    if (!candidate) continue;
+    const { start, end, whole } = candidate;
+    candidate = undefined;
+    if (/^[;!?.]$/.test(token[0])) continue;
+    const fraction = text.slice(end, index).trim().replace(/-$/, "");
+    // "Gained one point and saved 5%" contains two independent quantities.
+    // Unknown words in a fraction must not release the last digit as evidence.
+    if (whole === 1 && /^(?:by|and|of|in)\s+/i.test(fraction)) continue;
+    const stop = index + token[0].length;
+    const phrase = text.slice(start, stop);
+    visit(
+      phrase,
+      whole === undefined ? undefined : decimalPercentageValue(whole, fraction)
+    );
+    parts.push(text.slice(offset, start), ".".repeat(phrase.length));
+    offset = stop;
+  }
+  return offset ? parts.join("") + text.slice(offset) : text;
 }
 
 const NUMBER =
-  /(?<![\w.#/])([$₹€£])?(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)([km](?![a-z]))?\+?(?:\s*\/\s*-?(\d{1,3}(?:,\d{3})+|\d+))?(\s*(?:%|per\s*cent\b)|[x×](?![\w]))?/gi;
+  /(?<![\w.#/])([$₹€£])?(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)([km](?![a-z]))?\+?(?:\s*\/\s*-?(\d{1,3}(?:,\d{3})+|\d+))?(\s*(?:%|per\s*cent\b(?!-encod(?:ed|ing)\b))|[x×](?![\w]))?/gi;
 // "net increase of 360 lines", "netting +360 lines". Not ".NET" or "ASP.NET".
 const NET_BEFORE = /(?<![.\w])net(?:s|ted|ting)?(?:[\s-]+\w+){0,3}\s+\+?$/i;
 // "360 net new lines", "360 lines net", "360 lines of net new code".
@@ -310,9 +348,9 @@ function quotedQuantitiesIn(
   versioned: Set<string>
 ): QuotedQuantity[] {
   const quantities: QuotedQuantity[] = [];
-  const normalized = decimalPercentages(text, (_, value) => {
+  const normalized = scanDecimalPercentages(text, (_, value) => {
     if (value !== undefined) quantities.push({ value, unit: "percent" });
-  }).replace(/(\d)-(?=[a-z])/gi, "$1 ");
+  });
 
   for (const m of normalized.matchAll(NUMBER)) {
     const [whole, currency, digits, suffix, pairDigits, ratio] = m;
@@ -658,15 +696,14 @@ export function findUngroundedClaims(
   text: string,
   facts: GroundingFacts
 ): string[] {
-  // "30-day", "5-person": read the hyphen as a space.
   const ungrounded: string[] = [];
-  const normalized = decimalPercentages(text, (phrase, value) => {
+  const normalized = scanDecimalPercentages(text, (phrase, value) => {
     if (
       value === undefined ||
       !grounded("other", value, false, facts, "percent")
     )
       ungrounded.push(phrase);
-  }).replace(/(\d)-(?=[a-z])/gi, "$1 ");
+  });
 
   for (const m of normalized.matchAll(NUMBER)) {
     const [whole, currency, digits, suffix, pairDigits, ratio] = m;
@@ -725,7 +762,7 @@ export function findUngroundedClaims(
     const ratio = percentageAfter(normalized, spelled.end);
     if (ratio) {
       if (!grounded("other", spelled.value, false, facts, "percent"))
-        ungrounded.push(spelled.phrase + ratio);
+        ungrounded.push(text.slice(spelled.index, spelled.end + ratio.length));
       continue;
     }
     const unit = matchUnit(normalized.slice(spelled.end));

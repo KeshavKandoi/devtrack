@@ -227,6 +227,30 @@ describe("generateResumeContent: numbers must come from the user's data", () => 
     ]);
   });
 
+  it("keeps supported percentages and drops malformed or unsupported bullets", async () => {
+    const supported = "At one point 20% of jobs failed.";
+    const bullets = [
+      supported,
+      "Reduced latency by twenty point roughly five percent.",
+      "Reduced latency by ninety per cent.",
+    ].map((text) => ({ ...BULLETS[0], text }));
+    mocks.groqChatCompletion.mockResolvedValueOnce(
+      reply(JSON.stringify(bullets))
+    );
+    const profile = {
+      ...classification,
+      repositoryAnalyses: [
+        {
+          ...classification.repositoryAnalyses[0],
+          description: "Saved twenty percent and improved throughput by 5%.",
+        },
+        ...classification.repositoryAnalyses.slice(1),
+      ],
+    };
+    const content = await generateResumeContent(profile, "Frontend Developer");
+    expect(content.bulletPoints.map((b) => b.text)).toEqual([supported]);
+  });
+
   it("doesn't credit a bullet about an unknown repo to the top repo", async () => {
     const content = await generateResumeContent(
       classification,
