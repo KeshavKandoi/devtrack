@@ -4,11 +4,14 @@
   "pr": 5464,
   "revisions": {
     "upstream": "5aa153b9282d5021546814cc7f5df4cf72d0ca5c",
-    "candidate": "1aa8df734b21850ea6fb5873ef7b9523d3e33332",
+    "previousCandidate": "1aa8df734b21850ea6fb5873ef7b9523d3e33332",
+    "candidate": "7bd4fe74a4bb5e63ef21448eaa9e8e6dce9e43a5",
     "commits": [
       "46126c6b fix(cv): ground spelled-out percentages and per cent",
       "abf0c8b8 fix(cv): enhance decimal percentage grounding and add comprehensive tests",
-      "1aa8df73 fix(cv): prevent partial percentage parsing and strengthen regression coverage"
+      "1aa8df73 fix(cv): prevent partial percentage parsing and strengthen regression coverage",
+      "522cde96 improving perfromance",
+      "7bd4fe74 chore: remove generated source maps"
     ]
   },
   "redistributionNote": "No third-party repository descriptions or README prose are redistributed. Public-source records contain only URL, source type, category, SHA-256 hash of the observed excerpt, observation metadata (branch tip or package/version/sha256), independently recorded expected percentage values, and derived probe claims.",
@@ -6699,6 +6702,79 @@
       "decimalPercentageValue": 11,
       "percentageAfter": 7,
       "quotedQuantitiesIn": 5
+    }
+  },
+  "original773Recovery": {
+    "githubDescriptionsVerified": 116,
+    "githubDescriptionsDrifted": 0,
+    "githubDescriptionsMissing": 0,
+    "pnpmReadmeExcerptsVerified": 25,
+    "totalRecoveredExcerpts": 141,
+    "totalRecoveredClaims": 773,
+    "method": "SHA-256 verification against sha256_excerpt via gh api graphql (descriptions) and local node_modules/.pnpm README scan (package excerpts). Raw prose never stored in repo."
+  },
+  "largeRealWorldCorpus": {
+    "provenanceNote": "Collected read-only via public GitHub Search API (16 queries) and batched GraphQL (README + latest release + defaultBranchRef OID). Raw excerpts kept strictly outside repository; no third-party prose redistributed. Expected labels generated independently by a Python oracle (not cv-grounding.ts).",
+    "claimOriginNote": "Authentic source excerpts are paired with templated positive/negative probe claims tagged by origin (authentic_pos_*, authentic_neg_*, authentic_ctrl_*). Do not conflate templated probe claims with real applicant resumes.",
+    "totalReposQueried": 1205,
+    "uniqueRepos": 1189,
+    "totalUniqueExcerpts": 4146,
+    "cleanExcerpts": 4037,
+    "ambiguousSkipped": 109,
+    "bySourceType": {
+      "description": 1166,
+      "readme": 2787,
+      "release": 193
+    },
+    "contentTraits": {
+      "withPercentage": 1518,
+      "withSpelledOrPerCent": 330,
+      "withDecimalWord": 44,
+      "withTerminology": 421,
+      "withUnicodePunct": 267,
+      "withGroupedNumbers": 94,
+      "noPercentControls": 2519
+    },
+    "topLanguages": {
+      "Python": 1103,
+      "Rust": 547,
+      "TypeScript": 527,
+      "Go": 427,
+      "JavaScript": 326,
+      "Unknown": 275,
+      "C++": 151,
+      "Java": 108,
+      "Jupyter Notebook": 96,
+      "C": 75,
+      "HTML": 75,
+      "Shell": 47
+    },
+    "topLicenses": {
+      "MIT": 1570,
+      "Apache-2.0": 764,
+      "UNSPECIFIED": 752,
+      "NOASSERTION": 478,
+      "GPL-3.0": 193,
+      "AGPL-3.0": 154,
+      "BSD-3-Clause": 68,
+      "CC0-1.0": 34,
+      "Unlicense": 26,
+      "MPL-2.0": 25,
+      "BSD-2-Clause": 23,
+      "LGPL-3.0": 15
+    },
+    "totalEvaluationPairs": 18475,
+    "pairCountsByOrigin": {
+      "authentic_ctrl_prose": 2106,
+      "authentic_neg_absent_spelled": 2519,
+      "authentic_neg_absent_per_cent": 2519,
+      "authentic_pos_numeric": 1831,
+      "authentic_pos_per_cent": 1831,
+      "authentic_pos_spelled": 1820,
+      "authentic_neg_numeric": 1812,
+      "authentic_neg_per_cent": 1812,
+      "authentic_neg_spelled": 1812,
+      "authentic_ctrl_terminology": 413
     }
   }
 }
