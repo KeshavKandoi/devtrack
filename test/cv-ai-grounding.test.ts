@@ -135,6 +135,12 @@ const BULLETS = [
     confidence: 70,
   },
   {
+    text: "Reduced latency by twenty percent.",
+    repository: "devtrack",
+    technologies: ["React"],
+    confidence: 88,
+  },
+  {
     text: "Improved React 40% latency and scaled Node.js 10,000 users.",
     repository: "devtrack",
     technologies: ["React"],
@@ -340,6 +346,9 @@ describe("generateResumeContent: numbers must come from the user's data", () => 
     const [project] = content.projectDescriptions;
 
     expect(project.highlights).not.toContain("   ");
+    expect(content.bulletPoints.map((b) => b.text)).not.toContain(
+      "Reduced latency by twenty percent."
+    );
     expect(content.bulletPoints.some((b) => b.text.includes("React 40%"))).toBe(
       false
     );

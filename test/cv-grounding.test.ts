@@ -297,8 +297,8 @@ describe("findUngroundedClaims", () => {
     ).toEqual(["0", "0%", "0", "0"]);
   });
 
-  it("allows percentages and multipliers quoted from a repo description while rejecting invented ratios, counts, and currency", () => {
-    const ratioFacts = buildGroundingFacts({
+  const withDescription = (description: string) =>
+    buildGroundingFacts({
       techStack: { languages: [], frameworks: [], tools: [] },
       domains: [],
       primaryDomain: "Backend",
@@ -307,8 +307,7 @@ describe("findUngroundedClaims", () => {
           name: "bundler",
           nameWithOwner: "acme/bundler",
           url: "https://github.com/acme/bundler",
-          description:
-            "CLI tool that cut build time by 60% and made queries 3x faster",
+          description,
           detectedDomains: [],
           languages: ["TypeScript"],
           topics: [],
@@ -333,6 +332,58 @@ describe("findUngroundedClaims", () => {
       generatedAt: "2026-12-06T00:00:00.000Z",
     });
 
+  const percentages = [
+    "twenty percent",
+    "20 per cent",
+    "20%",
+    "20 percent",
+    "twenty per cent",
+  ];
+  it.each(percentages)(
+    "checks %s against equivalent percentage evidence",
+    (amount) => {
+      const line = `Reduced latency by ${amount}.`;
+      for (const description of ["", "Reduced latency by 15%.", "20 users"]) {
+        expect(
+          findUngroundedClaims(line, withDescription(description))
+        ).toEqual([amount]);
+      }
+      for (const evidence of percentages) {
+        expect(
+          findUngroundedClaims(
+            line,
+            withDescription(`Reduced latency by ${evidence}.`)
+          )
+        ).toEqual([]);
+      }
+    }
+  );
+
+  it("handles percentage boundaries and ordinary prose", () => {
+    expect(
+      findUngroundedClaims("Won the hackathon three times.", facts)
+    ).toEqual([]);
+    expect(
+      findUngroundedClaims("Won twenty percentile awards.", facts)
+    ).toEqual([]);
+    expect(
+      findUngroundedClaims(
+        "Cut latency by (20.5 PER   CENT), then zero percent and one hundred percent.",
+        facts
+      )
+    ).toEqual(["20.5 PER   CENT", "zero percent", "one hundred percent"]);
+    expect(
+      findUngroundedClaims(
+        "Saved 20.5%.",
+        withDescription("Saved 20.5 per cent.")
+      )
+    ).toEqual([]);
+  });
+
+  it("allows percentages and multipliers quoted from a repo description while rejecting invented ratios, counts, and currency", () => {
+    const ratioFacts = withDescription(
+      "CLI tool that cut build time by 60% and made queries 3x faster"
+    );
     expect(
       findUngroundedClaims(
         "Cut build time by 60% and made queries 3x faster.",

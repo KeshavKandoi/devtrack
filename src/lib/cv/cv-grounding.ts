@@ -227,8 +227,12 @@ function spelledNumbers(text: string): SpelledNumber[] {
   return numbers;
 }
 
+function percentageAfter(text: string, end: number): string | undefined {
+  return /^\s*(?:%|per\s*cent\b)/i.exec(text.slice(end))?.[0];
+}
+
 const NUMBER =
-  /(?<![\w.#/])([$₹€£])?(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)([km](?![a-z]))?\+?(?:\s*\/\s*-?(\d{1,3}(?:,\d{3})+|\d+))?(\s*(?:%|percent\b)|[x×](?![\w]))?/gi;
+  /(?<![\w.#/])([$₹€£])?(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)([km](?![a-z]))?\+?(?:\s*\/\s*-?(\d{1,3}(?:,\d{3})+|\d+))?(\s*(?:%|per\s*cent\b)|[x×](?![\w]))?/gi;
 // "net increase of 360 lines", "netting +360 lines". Not ".NET" or "ASP.NET".
 const NET_BEFORE = /(?<![.\w])net(?:s|ted|ting)?(?:[\s-]+\w+){0,3}\s+\+?$/i;
 // "360 net new lines", "360 lines net", "360 lines of net new code".
@@ -272,6 +276,14 @@ function quotedQuantitiesIn(
       continue;
     }
     quantities.push({ value: toNumber(digits, suffix), unit: metric });
+  }
+
+  if (/%|\bper\s*cent\b/i.test(normalized)) {
+    for (const spelled of spelledNumbers(normalized)) {
+      if (percentageAfter(normalized, spelled.end)) {
+        quantities.push({ value: spelled.value, unit: "percent" });
+      }
+    }
   }
 
   return quantities;
@@ -405,7 +417,7 @@ function normalizeUnit(unit: string): string {
 /** Counts, percentages and multipliers are distinct evidence categories. */
 function quotedUnit(unit: UnitMatch | null, ratio?: string): string | null {
   if (ratio) {
-    return /%|percent/i.test(ratio) ? "percent" : "multiplier";
+    return /%|per\s*cent/i.test(ratio) ? "percent" : "multiplier";
   }
   return unit?.kind === "other" ? unit.unit : null;
 }
@@ -642,6 +654,12 @@ export function findUngroundedClaims(
   }
 
   for (const spelled of spelledNumbers(normalized)) {
+    const ratio = percentageAfter(normalized, spelled.end);
+    if (ratio) {
+      if (!grounded("other", spelled.value, false, facts, "percent"))
+        ungrounded.push(spelled.phrase + ratio);
+      continue;
+    }
     const unit = matchUnit(normalized.slice(spelled.end));
     if (
       isVersionOrLabelToken(
