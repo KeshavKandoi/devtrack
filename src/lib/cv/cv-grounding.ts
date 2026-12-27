@@ -228,7 +228,67 @@ function spelledNumbers(text: string): SpelledNumber[] {
 }
 
 function percentageAfter(text: string, end: number): string | undefined {
-  return /^\s*(?:%|per\s*cent\b)/i.exec(text.slice(end))?.[0];
+  return /^(?:\s*%|(?:\s+|-)per\s*cent\b)/i.exec(text.slice(end))?.[0];
+}
+
+// Read the entire decimal before either number scanner can pick up its tail.
+const numberWords = [
+  ...SPELLED_ONES.keys(),
+  ...SPELLED_TENS.keys(),
+  ...SPELLED_SCALES.keys(),
+  "hundred(?:[\\s-]+and)?",
+].join("|");
+const numberToken = String.raw`(?:\d+(?:\.\d+)?|${numberWords})`;
+const DECIMAL_PERCENT = new RegExp(
+  String.raw`\b((?:${numberToken}[\s-]+)*)point\b((?:[\s-]+(?:${numberToken}|point|oh|and))*)(?:\s*%|(?:[\s-]+|(?<=\d))per\s*cent\b)`,
+  "gi"
+);
+
+function decimalPercentageValue(
+  whole: string,
+  fraction: string
+): number | undefined {
+  if (!whole || !fraction) return undefined;
+  const integer = /^\d+$/.test(whole)
+    ? Number(whole)
+    : spelledNumbers(whole).find((n) => n.phrase === whole)?.value;
+  if (!Number.isSafeInteger(integer)) return undefined;
+
+  // Keep leading zeros. "point twenty-five" is ambiguous, so reject the
+  // expression rather than treating its last word as evidence for 25%.
+  let digits = "";
+  for (const word of fraction.split(/[\s-]+/)) {
+    if (/^\d+$/.test(word)) {
+      digits += word;
+    } else {
+      const digit = SPELLED_ONES.get(word);
+      if (digit === undefined || digit > 9) return undefined;
+      digits += digit;
+    }
+  }
+  const value = Number(`${integer}.${digits}`);
+  return Number.isFinite(value) ? value : undefined;
+}
+
+function decimalPercentages(
+  text: string,
+  visit: (phrase: string, value?: number) => void
+): string {
+  if (!/\bpoint\b/i.test(text) || !/%|per\s*cent\b/i.test(text)) return text;
+  return text.replace(
+    DECIMAL_PERCENT,
+    (phrase, whole: string, fraction: string) => {
+      visit(
+        phrase,
+        decimalPercentageValue(
+          whole.toLowerCase().replace(/[\s-]+$/, ""),
+          fraction.toLowerCase().replace(/^[\s-]+/, "")
+        )
+      );
+      // Mask even unsupported expressions, preserving offsets for the other scans.
+      return ".".repeat(phrase.length);
+    }
+  );
 }
 
 const NUMBER =
@@ -249,8 +309,10 @@ function quotedQuantitiesIn(
   text: string,
   versioned: Set<string>
 ): QuotedQuantity[] {
-  const normalized = text.replace(/(\d)-(?=[a-z])/gi, "$1 ");
   const quantities: QuotedQuantity[] = [];
+  const normalized = decimalPercentages(text, (_, value) => {
+    if (value !== undefined) quantities.push({ value, unit: "percent" });
+  }).replace(/(\d)-(?=[a-z])/gi, "$1 ");
 
   for (const m of normalized.matchAll(NUMBER)) {
     const [whole, currency, digits, suffix, pairDigits, ratio] = m;
@@ -597,8 +659,14 @@ export function findUngroundedClaims(
   facts: GroundingFacts
 ): string[] {
   // "30-day", "5-person": read the hyphen as a space.
-  const normalized = text.replace(/(\d)-(?=[a-z])/gi, "$1 ");
   const ungrounded: string[] = [];
+  const normalized = decimalPercentages(text, (phrase, value) => {
+    if (
+      value === undefined ||
+      !grounded("other", value, false, facts, "percent")
+    )
+      ungrounded.push(phrase);
+  }).replace(/(\d)-(?=[a-z])/gi, "$1 ");
 
   for (const m of normalized.matchAll(NUMBER)) {
     const [whole, currency, digits, suffix, pairDigits, ratio] = m;

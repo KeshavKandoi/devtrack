@@ -359,6 +359,65 @@ describe("findUngroundedClaims", () => {
     }
   );
 
+  it.each([
+    ["twenty-percent", 20],
+    ["twenty-five-percent", 25],
+    ["twenty-five per cent", 25],
+    ["twenty point five percent", 20.5],
+    ["20 point five percent", 20.5],
+    ["twenty point 5percent", 20.5],
+    ["one hundred and twenty point five percent", 120.5],
+    ["twenty point 05 per cent", 20.05],
+    ["20 point zero 5%", 20.05],
+    ["twenty point zero five percent", 20.05],
+    ["ZERO POINT FIVE PER CENT", 0.5],
+    ["twenty-five point zero five%", 25.05],
+  ] as const)(
+    "grounds the entire percentage %s in both directions",
+    (phrase, value) => {
+      const claim = `Reduced latency by ${phrase}.`;
+      const numeric = `Reduced latency by ${value}%.`;
+      const evidence = withDescription(claim);
+      expect(evidence.quoted).toEqual([{ value, unit: "percent" }]);
+      expect(findUngroundedClaims(numeric, evidence)).toEqual([]);
+      expect(findUngroundedClaims(claim, withDescription(numeric))).toEqual([]);
+      expect(findUngroundedClaims(claim, withDescription(""))).toEqual([
+        phrase,
+      ]);
+      expect(findUngroundedClaims(claim, withDescription("Saved 5%."))).toEqual(
+        [phrase]
+      );
+      expect(findUngroundedClaims("Saved 5%.", evidence)).toEqual(["5%"]);
+    }
+  );
+
+  it.each([
+    "twenty point twenty-five percent",
+    "20 point fifteen per cent",
+    "twenty point five point five%",
+    "twenty point 5.5 percent",
+    "20 point 5.5percent",
+    "twenty point percent",
+    "point five percent",
+    "20 point oh five percent",
+  ])("never grounds a partial percentage from %s", (phrase) => {
+    const line = `Reduced latency by ${phrase}.`;
+    const facts = withDescription("Saved 5%, 15%, 25% and 5.5%.");
+    expect(findUngroundedClaims(line, facts)).toEqual([phrase]);
+    expect(withDescription(line).quoted).toEqual([]);
+  });
+
+  it("keeps independent evidence beside an invalid percentage", () => {
+    const line =
+      "Saved 10% and reduced latency by twenty point twenty-five percent.";
+    expect(withDescription(line).quoted).toEqual([
+      { value: 10, unit: "percent" },
+    ]);
+    expect(findUngroundedClaims(line, withDescription("Saved 10%."))).toEqual([
+      "twenty point twenty-five percent",
+    ]);
+  });
+
   it("handles percentage boundaries and ordinary prose", () => {
     expect(
       findUngroundedClaims("Won the hackathon three times.", facts)
