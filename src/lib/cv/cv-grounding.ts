@@ -144,93 +144,357 @@ interface SpelledNumber {
   end: number;
 }
 
+const DIGIT_HYPHEN_RE = /(\d)-(?=[a-z])/gi;
+const UNICODE_DASH_RE = /[\u2010-\u2014\u2212]/;
+const UNICODE_DASH_JOIN_RE = /(?<=[a-z])[\u2010-\u2014\u2212](?=[a-z])/gi;
+const PER_CENT_RE = /per\s*cent\b/i;
+const POINT_WORD_RE = /\bpoint\b/i;
+const PERCENT_AFTER_STICKY_RE =
+  /(?:\s*%|(?:\s+|-)per\s*cent\b(?!-encod(?:ed|ing)\b))/iy;
+const PERCENT_SUFFIX_SCAN_RE =
+  /%|(?<![a-z])per\s*cent\b(?!-encod(?:ed|ing)\b)/gi;
+const DECIMAL_SCAN_TOKEN_RE =
+  /\bpoint\b|%|(?<![a-z])per\s*cent\b(?!-encod(?:ed|ing)\b)|[;!?]|\.(?=\s+[a-z])/gi;
+const VALID_INT_RE = /^(?:\d+|\d{1,3}(?:,\d{3})+)$/;
+const AT_ONE_RE = /\bat\s+one\s+$/i;
+const BY_RE = /\bby\s+$/i;
+const BAD_DECIMAL_START_RE = /^(?:by|and|of|in)\s+/i;
+const WS_HYPHEN_RE = /^[\s-]+$/;
+const NON_DIGIT_RUN_RE = /^\d+$/;
+const FRACTION_SPLIT_RE = /[\s-]+/;
+const SENTENCE_STOP_RE = /^[;!?.]$/;
+const LETTER_RE = /[a-z]/i;
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function isWsOrHyphenChar(code: number): boolean {
+  return (
+    code === 32 || code === 45 || (code >= 9 && code <= 13) || code === 160
+  );
+}
+
+function isJoinedSpan(text: string, start: number, end: number): boolean {
+  if (start >= end) return false;
+  for (let i = start; i < end; i++) {
+    const code = text.charCodeAt(i);
+    if (!isWsOrHyphenChar(code)) {
+      return code > 127 ? WS_HYPHEN_RE.test(text.slice(start, end)) : false;
+    }
+  }
+  return true;
+}
+
+function isSpelledStartChar(code: number): boolean {
+  const lower = code | 32;
+  return (
+    lower === 97 || // a
+    lower === 101 || // e
+    lower === 102 || // f
+    lower === 110 || // n
+    lower === 111 || // o
+    lower === 115 || // s
+    lower === 116 || // t
+    lower === 122 // z
+  );
+}
+
+function isAnySpelledWord(word: string): boolean {
+  return (
+    word === "a" ||
+    word === "an" ||
+    word === "and" ||
+    word === "hundred" ||
+    SPELLED_ONES.has(word) ||
+    SPELLED_TENS.has(word) ||
+    SPELLED_SCALES.has(word)
+  );
+}
+
+function nextAsciiWord(
+  text: string,
+  from: number,
+  limit: number
+): [number, number] | null {
+  let i = from;
+  while (i < limit && !isAsciiLetter(text.charCodeAt(i))) i++;
+  if (i >= limit) return null;
+  let end = i + 1;
+  while (end < limit && isAsciiLetter(text.charCodeAt(end))) end++;
+  return [i, end];
+}
+
+function prevAsciiWord(text: string, before: number): [number, number] | null {
+  let end = before;
+  while (end > 0 && isWsOrHyphenChar(text.charCodeAt(end - 1))) end--;
+  if (end === 0 || !isAsciiLetter(text.charCodeAt(end - 1))) return null;
+  let start = end - 1;
+  while (start > 0 && isAsciiLetter(text.charCodeAt(start - 1))) start--;
+  return [start, end];
+}
+
 /**
  * Every spelled-out number in `text`, parsed as the quantity it names:
  * "twenty-five" is 25, "one hundred and twenty-three" is 123, "a hundred"
  * is 100. Words that cannot continue a number end the phrase, so "one of
  * the first features" is just "one" and "two-factor" is just "two".
  */
-function spelledNumbers(text: string): SpelledNumber[] {
-  const tokens = [...text.matchAll(/[A-Za-z]+/g)].map((m) => ({
-    word: m[0].toLowerCase(),
-    index: m.index ?? 0,
-    end: (m.index ?? 0) + m[0].length,
-  }));
-  const joined = (a: number, b: number) =>
-    /^[\s-]+$/.test(text.slice(tokens[a].end, tokens[b].index));
-
+function spelledNumbers(
+  text: string,
+  from = 0,
+  limit = text.length
+): SpelledNumber[] {
   const numbers: SpelledNumber[] = [];
-  for (let start = 0; start < tokens.length; start++) {
-    const first = tokens[start].word;
-    // "a hundred users" names 100 the way "one hundred" does.
-    const article =
-      (first === "a" || first === "an") &&
-      start + 1 < tokens.length &&
-      joined(start, start + 1) &&
-      (tokens[start + 1].word === "hundred" ||
-        SPELLED_SCALES.has(tokens[start + 1].word));
-    if (!article && !SPELLED_ONES.has(first) && !SPELLED_TENS.has(first)) {
-      continue;
+  let pos = from;
+
+  while (pos < limit) {
+    // Advance directly to the next ASCII letter word without allocating match arrays.
+    while (pos < limit && !isAsciiLetter(text.charCodeAt(pos))) pos++;
+    if (pos >= limit) break;
+    const startIdx = pos;
+    pos++;
+    while (pos < limit && isAsciiLetter(text.charCodeAt(pos))) pos++;
+    const startEnd = pos;
+
+    // Fast reject: spelled numbers and articles start with a,e,f,n,o,s,t,z.
+    if (!isSpelledStartChar(text.charCodeAt(startIdx))) continue;
+
+    const first = text.slice(startIdx, startEnd).toLowerCase();
+    let last: "start" | "ones" | "tens" | "hundred" | "scale" | "and" = "start";
+    let total = 0;
+    let current = 0;
+    let prevEnd = startEnd;
+    let scan = startEnd;
+    let lastValidEnd = startEnd;
+    let nextLoopPos = startEnd;
+    let started = false;
+
+    if (first === "a" || first === "an") {
+      // "a hundred users" names 100 the way "one hundred" does.
+      const next = nextAsciiWord(text, startEnd, limit);
+      if (!next || !isJoinedSpan(text, startEnd, next[0])) continue;
+      const nextWord = text.slice(next[0], next[1]).toLowerCase();
+      if (nextWord !== "hundred" && !SPELLED_SCALES.has(nextWord)) continue;
+      current = 1;
+      last = "ones";
+      started = true;
+      scan = next[0];
+    } else {
+      const one = SPELLED_ONES.get(first);
+      if (one !== undefined) {
+        current = one;
+        last = "ones";
+        started = true;
+      } else {
+        const ten = SPELLED_TENS.get(first);
+        if (ten === undefined) continue;
+        current = ten;
+        last = "tens";
+        started = true;
+      }
     }
 
-    let total = 0;
-    let current = article ? 1 : 0;
-    let last: "start" | "ones" | "tens" | "hundred" | "scale" | "and" = article
-      ? "ones"
-      : "start";
-    let i = article ? start + 1 : start;
-    for (; i < tokens.length; i++) {
-      if (i > start && !joined(i - 1, i)) break;
-      const word = tokens[i].word;
-      if (SPELLED_ONES.has(word)) {
+    if (!started) continue;
+
+    while (scan < limit) {
+      const next = nextAsciiWord(text, scan, limit);
+      if (!next) break;
+      const [nStart, nEnd] = next;
+      if (!isJoinedSpan(text, prevEnd, nStart)) break;
+      const word = text.slice(nStart, nEnd).toLowerCase();
+
+      const one = SPELLED_ONES.get(word);
+      if (one !== undefined) {
         if (last === "ones") break;
-        current += SPELLED_ONES.get(word) ?? 0;
+        current += one;
         last = "ones";
-      } else if (SPELLED_TENS.has(word)) {
-        if (last === "ones" || last === "tens") break;
-        current += SPELLED_TENS.get(word) ?? 0;
-        last = "tens";
-      } else if (word === "hundred") {
-        if (last !== "ones" || current >= 100) break;
-        current *= 100;
-        last = "hundred";
-      } else if (SPELLED_SCALES.has(word)) {
-        if (last !== "ones" && last !== "tens" && last !== "hundred") break;
-        total += current * (SPELLED_SCALES.get(word) ?? 1);
-        current = 0;
-        last = "scale";
-      } else if (word === "and") {
-        const next = tokens[i + 1]?.word;
-        if (
-          (last !== "hundred" && last !== "scale") ||
-          next === undefined ||
-          !(SPELLED_ONES.has(next) || SPELLED_TENS.has(next))
-        ) {
-          break;
+      } else {
+        const ten = SPELLED_TENS.get(word);
+        if (ten !== undefined) {
+          if (last === "ones" || last === "tens") break;
+          current += ten;
+          last = "tens";
+        } else if (word === "hundred") {
+          if (last !== "ones" || current >= 100) break;
+          current *= 100;
+          last = "hundred";
+        } else {
+          const scale = SPELLED_SCALES.get(word);
+          if (scale !== undefined) {
+            if (last !== "ones" && last !== "tens" && last !== "hundred") break;
+            total += current * scale;
+            current = 0;
+            last = "scale";
+          } else if (word === "and") {
+            if (last !== "hundred" && last !== "scale") break;
+            const after = nextAsciiWord(text, nEnd, limit);
+            if (!after || !isJoinedSpan(text, nEnd, after[0])) break;
+            const afterWord = text.slice(after[0], after[1]).toLowerCase();
+            if (!SPELLED_ONES.has(afterWord) && !SPELLED_TENS.has(afterWord)) {
+              break;
+            }
+            last = "and";
+            prevEnd = nEnd;
+            scan = nEnd;
+            continue;
+          } else {
+            break;
+          }
         }
-        last = "and";
+      }
+      prevEnd = nEnd;
+      lastValidEnd = nEnd;
+      nextLoopPos = nEnd;
+      scan = nEnd;
+    }
+
+    numbers.push({
+      value: total + current,
+      phrase: text.slice(startIdx, lastValidEnd),
+      index: startIdx,
+      end: lastValidEnd,
+    });
+    pos = nextLoopPos;
+  }
+
+  return numbers;
+}
+
+/**
+ * Parse a spelled-out number ending exactly at `end`, walking backward only
+ * through contiguous number words instead of scanning the entire string.
+ */
+function spelledNumberBefore(
+  text: string,
+  end: number,
+  allowHyphen = true
+): SpelledNumber | undefined {
+  let cursor = end;
+  // Match percentageAfter: either whitespace (\s+) or a single hyphen (-) before per cent; only \s* before %.
+  if (allowHyphen && cursor > 0 && text.charCodeAt(cursor - 1) === 45) {
+    cursor--;
+  } else {
+    while (cursor > 0) {
+      const code = text.charCodeAt(cursor - 1);
+      if (code === 32 || (code >= 9 && code <= 13) || code === 160) {
+        cursor--;
       } else {
         break;
       }
     }
-    // A trailing "and" was not part of the number after all.
-    if (last === "and") i -= 1;
-    if (i === start) continue;
-    numbers.push({
-      value: total + current,
-      phrase: text.slice(tokens[start].index, tokens[i - 1].end),
-      index: tokens[start].index,
-      end: tokens[i - 1].end,
-    });
-    start = i - 1;
   }
-  return numbers;
+  const trimmedEnd = cursor;
+  if (trimmedEnd === 0 || !isAsciiLetter(text.charCodeAt(trimmedEnd - 1))) {
+    return undefined;
+  }
+
+  let phraseStart = trimmedEnd;
+  let prevKind: "none" | "ones" | "tens" | "other" = "none";
+  while (cursor > 0) {
+    const token = prevAsciiWord(text, cursor);
+    if (!token) break;
+    const [tStart, tEnd] = token;
+    if (cursor !== trimmedEnd && !isJoinedSpan(text, tEnd, cursor)) break;
+    const word = text.slice(tStart, tEnd).toLowerCase();
+    if (!isAnySpelledWord(word)) break;
+    // Two adjacent ones/tens cannot belong to a single spelled number.
+    const kind = SPELLED_ONES.has(word)
+      ? "ones"
+      : SPELLED_TENS.has(word)
+        ? "tens"
+        : "other";
+    if (
+      (prevKind === "ones" && kind === "ones") ||
+      (prevKind === "tens" && kind === "tens")
+    ) {
+      break;
+    }
+    prevKind = kind;
+    phraseStart = tStart;
+    cursor = tStart;
+    if (word === "a" || word === "an") break;
+  }
+
+  if (phraseStart === trimmedEnd) return undefined;
+  const parsed = spelledNumbers(text, phraseStart, trimmedEnd);
+  const last = parsed[parsed.length - 1];
+  return last && last.end === trimmedEnd ? last : undefined;
+}
+
+/**
+ * Parse an integer (including broken grouping like "1, 000" or "1..2")
+ * ending exactly at `end`. Returns undefined if not preceded by a digit.
+ */
+function integerBefore(
+  text: string,
+  end: number
+): { index: number; value: number } | undefined {
+  if (end === 0 || !isAsciiDigit(text.charCodeAt(end - 1))) return undefined;
+  let start = end - 1;
+  while (start > 0) {
+    const code = text.charCodeAt(start - 1);
+    if (isAsciiDigit(code)) {
+      start--;
+      continue;
+    }
+    if (code === 46 /* . */) {
+      // Only consume dot(s) when preceded by another digit.
+      let j = start - 1;
+      while (j > 0 && text.charCodeAt(j - 1) === 46) j--;
+      if (j > 0 && isAsciiDigit(text.charCodeAt(j - 1))) {
+        start = j - 1;
+        continue;
+      }
+      break;
+    }
+    if (code === 44 /* , */ || code === 32 || code === 9) {
+      // Only consume ", " / ",,\t" broken grouping when preceded by a digit.
+      let j = start;
+      while (
+        j > 0 &&
+        (text.charCodeAt(j - 1) === 32 || text.charCodeAt(j - 1) === 9)
+      ) {
+        j--;
+      }
+      if (j > 0 && text.charCodeAt(j - 1) === 44) {
+        while (j > 0 && text.charCodeAt(j - 1) === 44) j--;
+        if (j > 0 && isAsciiDigit(text.charCodeAt(j - 1))) {
+          start = j - 1;
+          continue;
+        }
+      }
+      break;
+    }
+    break;
+  }
+  // Ensure the token isn't attached to a preceding identifier/path/version prefix.
+  if (start > 0) {
+    const prev = text.charCodeAt(start - 1);
+    if (
+      isAsciiLetter(prev) ||
+      isAsciiDigit(prev) ||
+      prev === 95 || // _
+      prev === 46 || // .
+      prev === 35 || // #
+      prev === 47 // /
+    ) {
+      return undefined;
+    }
+  }
+  // Reject malformed dot/comma runs like "1,2." by verifying strictly digits + (,+[ \t]*|\.+)\d+.
+  const digits = text.slice(start, end);
+  const valid = VALID_INT_RE.test(digits);
+  return { index: start, value: valid ? toNumber(digits) : NaN };
 }
 
 function percentageAfter(text: string, end: number): string | undefined {
-  return /^(?:\s*%|(?:\s+|-)per\s*cent\b(?!-encod(?:ed|ing)\b))/i.exec(
-    text.slice(end)
-  )?.[0];
+  PERCENT_AFTER_STICKY_RE.lastIndex = end;
+  return PERCENT_AFTER_STICKY_RE.exec(text)?.[0];
 }
 
 // Only individual digits are unambiguous after "point". Keep leading zeros.
@@ -240,8 +504,8 @@ function decimalPercentageValue(
 ): number | undefined {
   if (!Number.isSafeInteger(whole) || !fraction) return undefined;
   let digits = "";
-  for (const word of fraction.toLowerCase().split(/[\s-]+/)) {
-    if (/^\d+$/.test(word)) {
+  for (const word of fraction.toLowerCase().split(FRACTION_SPLIT_RE)) {
+    if (NON_DIGIT_RUN_RE.test(word)) {
       digits += word;
     } else {
       const digit = SPELLED_ONES.get(word);
@@ -259,52 +523,48 @@ function scanDecimalPercentages(
   visit: (phrase: string, value?: number) => void
 ): string {
   // Normalize digit hyphens once for both scans, as in "30-day".
-  text = text.replace(/(\d)-(?=[a-z])/gi, "$1 ");
-  if (!/%|per\s*cent\b/i.test(text)) return text;
-  // Keep offsets intact when joining compound number words.
-  text = text.replace(/(?<=[a-z])[\u2010-\u2014\u2212](?=[a-z])/gi, "-");
-  if (!/\bpoint\b/i.test(text)) return text;
-
-  // Consume even broken grouping as one token before validating the integer.
-  const wholes = new Map<number, Pick<SpelledNumber, "index" | "value">>();
-  for (const n of spelledNumbers(text)) wholes.set(n.end, n);
-  for (const m of text.matchAll(/(?<![\w.#/])\d+(?:(?:,+[ \t]*|\.+)\d+)*/g)) {
-    const digits = m[0];
-    const valid = /^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(digits);
-    wholes.set(m.index + digits.length, {
-      index: m.index,
-      value: valid ? toNumber(digits) : NaN,
-    });
+  if (text.indexOf("-") !== -1) {
+    text = text.replace(DIGIT_HYPHEN_RE, "$1 ");
   }
+  if (text.indexOf("%") === -1 && !PER_CENT_RE.test(text)) {
+    return text;
+  }
+  // Keep offsets intact when joining compound number words.
+  if (UNICODE_DASH_RE.test(text)) {
+    text = text.replace(UNICODE_DASH_JOIN_RE, "-");
+  }
+  if (!POINT_WORD_RE.test(text)) return text;
 
   let candidate: { start: number; end: number; whole?: number } | undefined;
   let previous = 0;
   let offset = 0;
-  const parts: string[] = [];
-  for (const token of text.matchAll(
-    /\bpoint\b|%|(?<![a-z])per\s*cent\b(?!-encod(?:ed|ing)\b)|[;!?]|\.(?=\s+[a-z])/gi
-  )) {
+  let parts: string[] | undefined;
+  DECIMAL_SCAN_TOKEN_RE.lastIndex = 0;
+  let token: RegExpExecArray | null;
+  while ((token = DECIMAL_SCAN_TOKEN_RE.exec(text)) !== null) {
     const index = token.index;
-    if (token[0].toLowerCase() === "point") {
+    const tok = token[0];
+    if (tok.length === 5 && (tok.charCodeAt(0) | 32) === 112 /* p */) {
       // Never restart an invalid "five point five point five" at its tail.
       if (candidate) continue;
       let end = index;
-      while (end && /[\s-]/.test(text[end - 1])) end--;
-      const whole = wholes.get(end);
+      while (end && isWsOrHyphenChar(text.charCodeAt(end - 1))) end--;
+      const whole = integerBefore(text, end) ?? spelledNumberBefore(text, end);
       // Distinguish a temporal phrase from the start of a decimal.
       const prefix = text.slice(previous, index);
       previous = index;
-      if (/\bat\s+one\s+$/i.test(prefix)) continue;
+      if (AT_ONE_RE.test(prefix)) continue;
       if (
         !whole &&
         end &&
-        /[a-z]/i.test(text[end - 1]) &&
-        !/\bby\s+$/i.test(prefix)
-      )
+        LETTER_RE.test(text[end - 1]) &&
+        !BY_RE.test(prefix)
+      ) {
         continue;
+      }
       candidate = {
         start: whole?.index ?? index,
-        end: index + token[0].length,
+        end: index + tok.length,
         whole: whole?.value,
       };
       continue;
@@ -312,21 +572,22 @@ function scanDecimalPercentages(
     if (!candidate) continue;
     const { start, end, whole } = candidate;
     candidate = undefined;
-    if (/^[;!?.]$/.test(token[0])) continue;
+    if (tok.length === 1 && SENTENCE_STOP_RE.test(tok)) continue;
     const fraction = text.slice(end, index).trim().replace(/-$/, "");
     // "Gained one point and saved 5%" contains two independent quantities.
     // Unknown words in a fraction must not release the last digit as evidence.
-    if (whole === 1 && /^(?:by|and|of|in)\s+/i.test(fraction)) continue;
-    const stop = index + token[0].length;
+    if (whole === 1 && BAD_DECIMAL_START_RE.test(fraction)) continue;
+    const stop = index + tok.length;
     const phrase = text.slice(start, stop);
     visit(
       phrase,
       whole === undefined ? undefined : decimalPercentageValue(whole, fraction)
     );
+    if (!parts) parts = [];
     parts.push(text.slice(offset, start), ".".repeat(phrase.length));
     offset = stop;
   }
-  return offset ? parts.join("") + text.slice(offset) : text;
+  return parts ? parts.join("") + text.slice(offset) : text;
 }
 
 const NUMBER =
@@ -352,9 +613,11 @@ function quotedQuantitiesIn(
     if (value !== undefined) quantities.push({ value, unit: "percent" });
   });
 
-  for (const m of normalized.matchAll(NUMBER)) {
+  NUMBER.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = NUMBER.exec(normalized)) !== null) {
     const [whole, currency, digits, suffix, pairDigits, ratio] = m;
-    const index = m.index ?? 0;
+    const index = m.index;
     const unit = matchUnit(normalized.slice(index + whole.length));
     const metric = quotedUnit(unit, ratio);
     if (
@@ -378,9 +641,21 @@ function quotedQuantitiesIn(
     quantities.push({ value: toNumber(digits, suffix), unit: metric });
   }
 
-  if (/%|\bper\s*cent\b/i.test(normalized)) {
-    for (const spelled of spelledNumbers(normalized)) {
-      if (percentageAfter(normalized, spelled.end)) {
+  if (normalized.indexOf("%") !== -1 || PER_CENT_RE.test(normalized)) {
+    PERCENT_SUFFIX_SCAN_RE.lastIndex = 0;
+    let pm: RegExpExecArray | null;
+    while ((pm = PERCENT_SUFFIX_SCAN_RE.exec(normalized)) !== null) {
+      const idx = pm.index;
+      // Fast-skip digits before "%" (the most common case: "20%").
+      if (
+        idx > 0 &&
+        pm[0].length === 1 &&
+        isAsciiDigit(normalized.charCodeAt(idx - 1))
+      ) {
+        continue;
+      }
+      const spelled = spelledNumberBefore(normalized, idx, pm[0] !== "%");
+      if (spelled) {
         quantities.push({ value: spelled.value, unit: "percent" });
       }
     }
@@ -705,9 +980,11 @@ export function findUngroundedClaims(
       ungrounded.push(phrase);
   });
 
-  for (const m of normalized.matchAll(NUMBER)) {
+  NUMBER.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = NUMBER.exec(normalized)) !== null) {
     const [whole, currency, digits, suffix, pairDigits, ratio] = m;
-    const index = m.index ?? 0;
+    const index = m.index;
     const unit = matchUnit(normalized.slice(index + whole.length));
     const rawBefore = rawWordBefore(normalized, index);
 
