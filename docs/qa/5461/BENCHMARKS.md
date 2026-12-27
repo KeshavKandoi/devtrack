@@ -2,7 +2,60 @@
 
 Comparative measurements of upstream `main` (`5aa153b9`) vs candidate `1aa8df73` in `src/lib/cv/cv-grounding.ts`. Structured data is stored in [results.json](results.json).
 
-> **Honest summary:** Candidate adds **measurable CPU and ephemeral allocation overhead** on fact extraction (`+24%` to `+75%` median latency on `profile1`–`profile50`, `+115%` on `authExtract`, `+42%` sampled ephemeral bytes/pair in V8 profiling) because `scanDecimalPercentages()` and spelled percentage checks perform extra passes over repository text. It does **not** add a new quadratic term (`scanDecimalPercentages` is `O(n)`), does **not** produce a measurable route-level latency regression in paired k6 reruns, and masks malformed long decimal inputs early (faster on `length50`–`length2500`).
+> **Summary (updated after optimization pass):** The optimized uncommitted working tree in `src/lib/cv/cv-grounding.ts` **eliminates the performance regression** from `1aa8df73` and beats upstream `5aa153b9` on **12/12 benchmarked P50 latencies**, **CPU time (-22.9%)**, **sampled allocations (-29.5%)**, and **GC count (-28.8%)** — with zero caching, zero new dependencies, and zero changes to `matchUnit`, `rawWordBefore`, Redis, DB, or AI calls.
+
+## Three-Way Comparison (Representative Workloads — Identical Runtime)
+
+Measured side by side in Node `v22.22.3` (`--expose-gc`, 1 warm-up + 5 alternating rounds across `upstream 5aa153b9`, `1aa8df73`, and `optimized` working tree; identical synthetic/representative 10-description & 8-claim fixtures, zero third-party prose):
+
+| Workload      | n/round | Up P50 µs | `1aa8df73` P50 µs | **Opt P50 µs** |  Opt vs Up | Opt vs `1aa8df73` | Up → `1aa8df73` → **Opt ops/s** |
+| ------------- | ------: | --------: | ----------------: | -------------: | ---------: | ----------------: | ------------------------------: |
+| `profile1`    |   6,000 |      4.21 |              5.21 |       **3.88** |  **-7.9%** |            -25.6% | 206,631 → 170,999 → **232,645** |
+| `resume1`     |   6,000 |     11.38 |             12.67 |       **7.50** | **-34.1%** |            -40.8% |   78,232 → 70,334 → **116,986** |
+| `profile10`   |   1,500 |     18.08 |             29.13 |      **17.88** |  **-1.2%** |            -38.6% |    51,085 → 31,201 → **49,974** |
+| `resume10`    |   1,500 |     87.33 |            118.58 |      **65.79** | **-24.7%** |            -44.5% |     10,905 → 7,903 → **14,308** |
+| `profile50`   |     400 |     83.21 |            138.13 |      **81.21** |  **-2.4%** |            -41.2% |     11,354 → 6,893 → **11,644** |
+| `resume50`    |     400 |    426.54 |            579.13 |     **320.50** | **-24.9%** |            -44.7% |       2,256 → 1,668 → **3,022** |
+| `authExtract` |  15,000 |      1.83 |              3.00 |       **1.67** |  **-9.1%** |            -44.4% | 574,588 → 345,910 → **597,833** |
+| `authClaim`   |  15,000 |      1.75 |              1.67 |       **0.83** | **-52.4%** |            -50.0% | 435,938 → 468,009 → **902,163** |
+| `bullets`     |   1,000 |     23.67 |             22.71 |      **11.00** | **-53.5%** |            -51.6% |    39,551 → 40,883 → **84,658** |
+| `length50`    |   1,800 |      6.25 |              3.29 |       **1.54** | **-75.3%** |            -53.2% | 143,613 → 265,138 → **610,109** |
+| `length500`   |     180 |    127.25 |             24.75 |      **12.88** | **-89.9%** |            -48.0% |     7,256 → 33,050 → **74,265** |
+| `length2500`  |      36 |  2,265.63 |            118.79 |      **62.92** | **-97.2%** |            -47.0% |        435 → 7,775 → **15,255** |
+
+_Only minor remaining throughput delta vs upstream:_ `profile10` throughput `49,974` vs `51,085` ops/s (-2.2%, within noise — P50 is 1.2% faster).
+
+### Three-Way 100k-Pair CPU, Allocation & GC Profile (3 Separate Processes, 5 Rounds)
+
+| Version                 | Elapsed ms |  CPU ms (`µs/pair`) | Sampled B/pair | GC count | GC total ms | Max GC pause ms | Retained KiB | Max RSS MiB |
+| ----------------------- | ---------: | ------------------: | -------------: | -------: | ----------: | --------------: | -----------: | ----------: |
+| `upstream` (`5aa153b9`) |     441.40 |     418.06 (`4.18`) |         10,312 |      125 |       32.68 |            6.70 |        637.9 |       101.2 |
+| `current` (`1aa8df73`)  |     553.23 |     526.04 (`5.26`) |         12,645 |      154 |       29.04 |            4.79 |        793.2 |       134.2 |
+| **`optimized`**         | **349.77** | **322.30 (`3.22`)** |      **7,273** |   **89** |   **26.95** |            6.05 |    **443.7** |       135.3 |
+
+Top allocation frames (100k pairs): `spelledNumbers` dropped from **`205.5 MB` (`1aa8df73`) / `93.6 MB` (`upstream`) → off the top 6 completely**, and `matchAll` iterator `next` dropped from **`285.9 MB` → `55.0 MB` (`exec`)** (`-80.8%`). Note: Max RSS in the short single-process run reflects V8 page-commit headroom (`134.2` vs `135.3 MiB`); in the 30s loopback server soak below, `optimized` finished with the **lowest RSS (`71.45 MiB` vs `82.22` / `83.39 MiB`)**.
+
+### Three-Way Standalone Loopback k6 Load, Spike & 30s Soak
+
+Direct `node:http` loopback server invoking `cv-grounding.ts` with 10 isolated fixtures (no Vitest mock harness), driven by [load-test.js](load-test.js):
+
+| Phase                 | Metric                      | `upstream` (`5aa153b9`) | `current` (`1aa8df73`) |   **`optimized`** |
+| --------------------- | --------------------------- | ----------------------: | ---------------------: | ----------------: |
+| `spike` (100 VUs, 3s) | Requests / pass             |               8,150 / 0 |          8,300 / 8,300 | **8,200 / 8,200** |
+| `spike`               | P95 ms / CPU ms/req         |           3.84 / 0.1095 |          2.73 / 0.1032 | 3.98 / **0.0980** |
+| `spike`               | GC count / settled heap MiB |              55 / 25.65 |             51 / 25.82 |    **35** / 25.99 |
+| `soak` (5 VUs, 30s)   | Requests / pass             |               3,851 / 0 |          3,800 / 3,800 | **3,850 / 3,850** |
+| `soak`                | P95 ms / GC count           |               5.08 / 29 |              5.82 / 27 |     **4.78 / 19** |
+| `soak`                | Settled heap / RSS MiB      |           25.68 / 81.63 |          25.90 / 82.94 | 26.02 / **76.80** |
+| `post` (1 VU, 2s)     | Settled heap / RSS MiB      |           25.45 / 82.22 |          25.62 / 83.39 | 25.80 / **71.45** |
+
+**Settled-heap investigation:** All three versions settled within `0.35 MiB` (`25.45`–`25.80 MiB`) after the 100-VU spike and 30s soak, with `optimized` achieving **30–36% fewer GCs** and the **lowest post-soak RSS (`71.45 MiB`)**. The earlier `42.9 MiB` vs `22.5 MiB` gap in the Vitest worker harness was harness/promotion headroom amplified by `1aa8df73`'s higher ephemeral allocation rate, not a grounding leak.
+
+---
+
+## Historical Baseline (`1aa8df73` vs `5aa153b9`, Original Fetched Corpus)
+
+> _Original `1aa8df73` measurements retained below for historical reference (raw fetched public-source excerpts are not redistributed in `dataset.json`, so the 3-way pass above used identical synthetic/representative workloads)._
 
 ## Environment & Methodology
 

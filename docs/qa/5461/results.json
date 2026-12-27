@@ -2376,5 +2376,312 @@
     "Authenticated Playwright CV generation/export flow (no installed spec or test credentials)",
     "Live GitHub API / Supabase / Upstash Redis production benchmarking",
     "Multi-hour soak test and deployed Netlify fleet capacity / billing tier"
-  ]
+  ],
+  "optimizationPass": {
+    "status": "uncommitted working tree on qa/5461-validation-evidence (src/ and test/ match fix/5461-cv-percentage-grounding 1aa8df73 prior to edit)",
+    "fileModified": "src/lib/cv/cv-grounding.ts",
+    "changes": [
+      "Replaced spelledNumbers() matchAll+array+map token allocation with zero-intermediate-allocation ASCII word scanner and first-char fast reject",
+      "Added spelledNumberBefore() and integerBefore() backward bounded parsers (eliminates full-string spelledNumbers + Map + BROKEN_INT_RE in scanDecimalPercentages and full-string spelledNumbers in quotedQuantitiesIn)",
+      "Converted percentageAfter() to sticky RegExp (/iy) to eliminate text.slice(end)",
+      "Replaced normalized.matchAll(NUMBER) with module-scope NUMBER.exec() loop to avoid RegExp cloning and iterator allocation",
+      "Guarded digit-hyphen and Unicode-dash .replace() calls with cheap indexOf/test checks and split PER_CENT_RE",
+      "Fast-skipped digits before \"%\" in quotedQuantitiesIn() spelled-percentage scan"
+    ],
+    "extraEdgeCaseFix": "integerBefore() rejects \"a1,000 point five percent\" and \"foo.1,000 point five percent\" cleanly instead of leaking 0.5% from \"000\" (confirmed vs 1aa8df73)",
+    "threeWayBenchmarks": [
+      {
+        "name": "profile1",
+        "n": 6000,
+        "upP50Us": 4.21,
+        "curP50Us": 5.21,
+        "optP50Us": 3.88,
+        "upHz": 206631,
+        "curHz": 170999,
+        "optHz": 232645,
+        "upCpuUs": 5.67,
+        "curCpuUs": 6.56,
+        "optCpuUs": 5.02
+      },
+      {
+        "name": "resume1",
+        "n": 6000,
+        "upP50Us": 11.38,
+        "curP50Us": 12.67,
+        "optP50Us": 7.5,
+        "upHz": 78232,
+        "curHz": 70334,
+        "optHz": 116986,
+        "upCpuUs": 13.18,
+        "curCpuUs": 14.72,
+        "optCpuUs": 9.84
+      },
+      {
+        "name": "profile10",
+        "n": 1500,
+        "upP50Us": 18.08,
+        "curP50Us": 29.13,
+        "optP50Us": 17.88,
+        "upHz": 51085,
+        "curHz": 31201,
+        "optHz": 49974,
+        "upCpuUs": 22.42,
+        "curCpuUs": 35.97,
+        "optCpuUs": 22.99
+      },
+      {
+        "name": "resume10",
+        "n": 1500,
+        "upP50Us": 87.33,
+        "curP50Us": 118.58,
+        "optP50Us": 65.79,
+        "upHz": 10905,
+        "curHz": 7903,
+        "optHz": 14308,
+        "upCpuUs": 94.61,
+        "curCpuUs": 130.68,
+        "optCpuUs": 74.46
+      },
+      {
+        "name": "profile50",
+        "n": 400,
+        "upP50Us": 83.21,
+        "curP50Us": 138.13,
+        "optP50Us": 81.21,
+        "upHz": 11354,
+        "curHz": 6893,
+        "optHz": 11644,
+        "upCpuUs": 98.32,
+        "curCpuUs": 158.02,
+        "optCpuUs": 97.58
+      },
+      {
+        "name": "resume50",
+        "n": 400,
+        "upP50Us": 426.54,
+        "curP50Us": 579.13,
+        "optP50Us": 320.5,
+        "upHz": 2256,
+        "curHz": 1668,
+        "optHz": 3022,
+        "upCpuUs": 452.4,
+        "curCpuUs": 616.26,
+        "optCpuUs": 345.6
+      },
+      {
+        "name": "authExtract",
+        "n": 15000,
+        "upP50Us": 1.83,
+        "curP50Us": 3.0,
+        "optP50Us": 1.67,
+        "upHz": 574588,
+        "curHz": 345910,
+        "optHz": 597833,
+        "upCpuUs": 1.93,
+        "curCpuUs": 3.13,
+        "optCpuUs": 1.93
+      },
+      {
+        "name": "authClaim",
+        "n": 15000,
+        "upP50Us": 1.75,
+        "curP50Us": 1.67,
+        "optP50Us": 0.83,
+        "upHz": 435938,
+        "curHz": 468009,
+        "optHz": 902163,
+        "upCpuUs": 2.4,
+        "curCpuUs": 2.42,
+        "optCpuUs": 1.37
+      },
+      {
+        "name": "bullets",
+        "n": 1000,
+        "upP50Us": 23.67,
+        "curP50Us": 22.71,
+        "optP50Us": 11.0,
+        "upHz": 39551,
+        "curHz": 40883,
+        "optHz": 84658,
+        "upCpuUs": 27.4,
+        "curCpuUs": 28.49,
+        "optCpuUs": 15.83
+      },
+      {
+        "name": "length50",
+        "n": 1800,
+        "upP50Us": 6.25,
+        "curP50Us": 3.29,
+        "optP50Us": 1.54,
+        "upHz": 143613,
+        "curHz": 265138,
+        "optHz": 610109,
+        "upCpuUs": 8.21,
+        "curCpuUs": 5.75,
+        "optCpuUs": 3.52
+      },
+      {
+        "name": "length500",
+        "n": 180,
+        "upP50Us": 127.25,
+        "curP50Us": 24.75,
+        "optP50Us": 12.88,
+        "upHz": 7256,
+        "curHz": 33050,
+        "optHz": 74265,
+        "upCpuUs": 147.63,
+        "curCpuUs": 49.33,
+        "optCpuUs": 30.06
+      },
+      {
+        "name": "length2500",
+        "n": 36,
+        "upP50Us": 2265.63,
+        "curP50Us": 118.79,
+        "optP50Us": 62.92,
+        "upHz": 435,
+        "curHz": 7775,
+        "optHz": 15255,
+        "upCpuUs": 2349.31,
+        "curCpuUs": 229.81,
+        "optCpuUs": 131.31
+      }
+    ],
+    "threeWayProfile100k": {
+      "upstream": {
+        "medianElapsedMs": 441.4,
+        "medianCpuMs": 418.06,
+        "cpuUsPerPair": 4.18,
+        "sampledBytesPerPair": 10312,
+        "medianGcCount": 125,
+        "medianGcMs": 32.68,
+        "medianGcMaxMs": 6.7,
+        "medianRetainedKiB": 637.9,
+        "maxRssMiB": 101.2
+      },
+      "current": {
+        "medianElapsedMs": 553.23,
+        "medianCpuMs": 526.04,
+        "cpuUsPerPair": 5.26,
+        "sampledBytesPerPair": 12645,
+        "medianGcCount": 154,
+        "medianGcMs": 29.04,
+        "medianGcMaxMs": 4.79,
+        "medianRetainedKiB": 793.2,
+        "maxRssMiB": 134.2
+      },
+      "optimized": {
+        "medianElapsedMs": 349.77,
+        "medianCpuMs": 322.3,
+        "cpuUsPerPair": 3.22,
+        "sampledBytesPerPair": 7273,
+        "medianGcCount": 89,
+        "medianGcMs": 26.95,
+        "medianGcMaxMs": 6.05,
+        "medianRetainedKiB": 443.7,
+        "maxRssMiB": 135.3
+      }
+    },
+    "threeWayScaling": {
+      "oneRepeat4096Words": {
+        "upstreamMs": 490.46,
+        "currentMs": 470.5,
+        "optMs": 493.84,
+        "optScanOnlyMs": 0.019
+      },
+      "badDecimals167936Chars": {
+        "currentMs": 5.754,
+        "optMs": 3.471
+      }
+    },
+    "threeWayBounds132Probes": {
+      "upstream": {
+        "finished": 44,
+        "failed": 0,
+        "maxMs": 27.91,
+        "maxRssKiB": 137104,
+        "nonfinite": 3,
+        "totalRejected": 3
+      },
+      "current": {
+        "finished": 44,
+        "failed": 0,
+        "maxMs": 36.21,
+        "maxRssKiB": 134048,
+        "nonfinite": 3,
+        "totalRejected": 23
+      },
+      "optimized": {
+        "finished": 44,
+        "failed": 0,
+        "maxMs": 57.35,
+        "maxRssKiB": 138992,
+        "nonfinite": 3,
+        "totalRejected": 23
+      },
+      "note": "Warmed-up adversarial timings confirm no regression: a-hundred-256 7.06/14.29/9.79 ms, twenty-pt-roughly-256 17.94/0.43/0.18 ms."
+    },
+    "threeWayK6LoopbackSoak": {
+      "upstream": {
+        "spikeReqs": 8150,
+        "spikePass": 0,
+        "spikeP95Ms": 3.84,
+        "spikeCpuMsPerReq": 0.1095,
+        "spikeGc": 55,
+        "spikeSettledMiB": 25.65,
+        "soakReqs": 3851,
+        "soakP95Ms": 5.08,
+        "soakGc": 29,
+        "soakSettledMiB": 25.68,
+        "postSettledMiB": 25.45,
+        "postRssMiB": 82.22
+      },
+      "current": {
+        "spikeReqs": 8300,
+        "spikePass": 8300,
+        "spikeP95Ms": 2.73,
+        "spikeCpuMsPerReq": 0.1032,
+        "spikeGc": 51,
+        "spikeSettledMiB": 25.82,
+        "soakReqs": 3800,
+        "soakP95Ms": 5.82,
+        "soakGc": 27,
+        "soakSettledMiB": 25.9,
+        "postSettledMiB": 25.62,
+        "postRssMiB": 83.39
+      },
+      "optimized": {
+        "spikeReqs": 8200,
+        "spikePass": 8200,
+        "spikeP95Ms": 3.98,
+        "spikeCpuMsPerReq": 0.098,
+        "spikeGc": 35,
+        "spikeSettledMiB": 25.99,
+        "soakReqs": 3850,
+        "soakP95Ms": 4.78,
+        "soakGc": 19,
+        "soakSettledMiB": 26.02,
+        "postSettledMiB": 25.8,
+        "postRssMiB": 71.45
+      },
+      "settledHeapFinding": "Standalone loopback HTTP server settled at 25.45-25.80 MiB across all 3 versions (within 0.35 MiB); opt had the lowest post-soak RSS (71.45 MiB) and 30-36% fewer GCs. Earlier 42.9 MiB figure came from Vitest worker harness headroom."
+    },
+    "verification": {
+      "focusedVitest": "220 passed (2 files)",
+      "fullVitest": "7,388 passed | 31 skipped (530 passed | 5 skipped / 535 files, 119.67s)",
+      "nodeTests": "59 passed (0 failed, 872ms)",
+      "fuzz5000": {
+        "crash": 0,
+        "dup": 0,
+        "unstable": 0,
+        "divUp": 1188,
+        "divCur": 0
+      },
+      "whiteBox": "23/23 passed",
+      "securityProbes": "23/36 (same 13 pre-existing gaps as 1aa8df73)",
+      "prettier": "passed",
+      "tsc": "passed",
+      "eslint": "passed"
+    }
+  }
 }

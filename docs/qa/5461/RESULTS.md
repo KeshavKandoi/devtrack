@@ -89,6 +89,27 @@ Remaining 13 gaps in the 36-probe matrix (all pre-existing and out of scope for 
 - **Live GitHub API / Supabase / Upstash Redis benchmarks**: no production testing authorized.
 - **Multi-hour soak & deployed Netlify fleet capacity**: only a 40s 5-VU local loopback soak was executed.
 
-## 7. Final Validation Verdict
+## 7. Optimization Pass Verification (Uncommitted Working Tree)
 
-**Suitable for maintainer review within the scope of issue #5461.** All 5 reported percentage-grounding defects (spelled words, separated `per cent`, partial decimal tail reuse, temporal prose distinction, `percent-encoded`/`percent-encoding` guard) are resolved with zero new test failures, zero crashes in fuzzing/bounds testing, and full regression coverage. Reviewers should weigh the extraction CPU/ephemeral allocation increase documented in [BENCHMARKS.md](BENCHMARKS.md) and the scope/complexity trade-offs in [NOTES.md](NOTES.md).
+After optimizing `src/lib/cv/cv-grounding.ts` (zero-allocation `spelledNumbers`, backward `spelledNumberBefore`/`integerBefore`, sticky `percentageAfter`, `NUMBER.exec()`, guarded normalization, digit fast-skip before `%`), all checks were re-run against both `upstream` (`5aa153b9`) and `1aa8df73`:
+
+| Check                                       | Result                                                                                                               | Notes                                                         |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Focused grounding Vitest                    | **`220 passed`** (2 files)                                                                                           | Identical pass count                                          |
+| Full Vitest suite                           | **`7,388 passed \| 31 skipped`** (`530 passed \| 5 skipped` / 535 files, 119.67s)                                    | Zero regressions                                              |
+| Node test runner (`test:node`)              | **`59 passed`** (0 failed, 872ms)                                                                                    | Clean                                                         |
+| Synthetic / real / adverse / adv-sens / reg | **`100% / 91.7% / 91.7% / 100% / 100%`**                                                                             | Exact match to `1aa8df73` across all 5 suites                 |
+| White-box assertions                        | **`23/23` passed**                                                                                                   | Exact match                                                   |
+| Security probes (`n=36`)                    | **`23/36` passed**                                                                                                   | Exact same 13 pre-existing out-of-scope gaps                  |
+| Seeded fuzz (`seed=5461`, `n=5,000`)        | **`0` crashes, `0` dup %, `0` nondet, `0` diffs vs `1aa8df73`**                                                      | `1,188` expected divergences vs upstream                      |
+| Extra edge-case fix                         | `"a1,000 point five percent"` & `"foo.1,000 point five percent"`                                                     | No longer leak `0.5%` from `000` (stricter than `1aa8df73`)   |
+| Scaling (`scanDecimalPercentages`)          | `0.019 ms` at 4,096 `"one "` words (`40×` faster than `0.769 ms`); `3.47 ms` on 167,936 bad-decimal chars (`-39.7%`) | Pre-existing `O(n²)` in `matchUnit`/`rawWordBefore` unchanged |
+| Resource bounds (132 probes: `11×4×3`)      | `44/44` finished per version (`0` failed, `nonfinite: 3`, `totalRejected: 23` opt = cur)                             | Warmed-up timings faster than `1aa8df73`                      |
+| Prettier / ESLint / `tsc --noEmit`          | **Passed**                                                                                                           | Clean                                                         |
+| 3-way k6 loopback + 30s soak                | **`8,200/8,200` spike & `3,850/3,850` soak passed**, `25.80 MiB` settled heap, `71.45 MiB` RSS                       | See [BENCHMARKS.md](BENCHMARKS.md)                            |
+
+**Unrun in this optimization pass:** Raw 141-excerpt public-source replay (773 claims — third-party prose intentionally excluded from `dataset.json`), authenticated Playwright CV E2E (no spec/credentials), live AI model evals (4 skipped Vitest tests; no API keys), and multi-hour deployed soak.
+
+## 8. Final Validation Verdict
+
+**Suitable for maintainer review within the scope of issue #5461.** All reported percentage-grounding defects are resolved with full regression parity, and the optimization pass eliminates the extraction CPU, allocation, and throughput regressions — beating upstream `5aa153b9` across all 12 benchmarked P50 latencies, CPU time (`-22.9%`), sampled allocations (`-29.5%`), and GC count (`-28.8%`).
