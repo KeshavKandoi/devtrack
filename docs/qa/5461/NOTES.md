@@ -1,58 +1,44 @@
-# Engineering Notes, Trade-Offs & Limitations — #5461
+# Engineering Notes, Maintainability & Limitations — #5461
 
-## 1. Why This Implementation Is Necessary
+## 1. Implementation Approach (`5aa153b9..7bd4fe74`)
 
-Issue #5461 originally highlighted `"twenty percent"` and `"20 per cent"`. Implementing only a naive suffix/word match exposed three closely linked correctness bugs during review:
+Final PR diff (`upstream/main..7bd4fe74`): **3 files changed, 750 insertions(+), 98 deletions(-)** — exclusively `src/lib/cv/cv-grounding.ts`, `test/cv-grounding.test.ts`, and `test/cv-ai-grounding.test.ts`. No dependencies, prompt changes, schema changes, API changes, Redis calls, DB queries, or caching were added.
 
-1. **Partial decimal tail reuse:** Without consuming `"<whole> point <fraction> percent"` as a unit, `"twenty point five percent"` (or malformed `"twenty point roughly five percent"`) allowed downstream scanners to extract or accept `"five percent"` / `"5%"` as standalone evidence or claims.
-2. **Temporal prose collision:** A decimal scan that blindly matched `"point"` misread `"At one point 20% of jobs failed"` or `"Gained one point and saved 5%"`.
-3. **Encoding terminology false matches:** `"percent-encoded"` / `"percent-encoding"` next to words or numbers (e.g., RFC 3986 docs) needed a negative lookahead so technical prose is not treated as a percentage unit.
+Key commits:
 
-Commits `46126c6b` → `abf0c8b8` → `1aa8df73` address all of these in `src/lib/cv/cv-grounding.ts` without changing prompts, dependencies, schemas, or API contracts.
+- `46126c6b` / `abf0c8b8` / `1aa8df73`: added spelled-out percentages, separated `"per cent"`, decimal percentage parsing with equal-length masking, temporal prose guards, Unicode compound-dash normalization, broken-grouping rejection, and `percent-encoded`/`percent-encoding` exclusion.
+- `522cde96`: replaced `spelledNumbers()` token-array allocations with an ASCII char-code scanner, added bounded backward `spelledNumberBefore()` / `integerBefore()`, converted `percentageAfter()` to sticky `/iy`, switched `NUMBER.matchAll()` to `NUMBER.exec()`, added `hasDigitHyphen()` and `hasPossibleSpelledPercent()`, removed 6 redundant module-level RegExps, and replaced unbounded `.split(/\s+/)` in `matchUnit()` / `rawWordBefore()` with bounded loops.
+- `7bd4fe74`: removed two generated `.js.map` files from the implementation branch.
 
-## 2. Engineering Decisions & Code Review Observations
+## 2. Maintainability & Scope Assessment
 
-Observations from auditing `git diff upstream/main..1aa8df73` (no implementation code was modified during this QA consolidation):
+Honest code-review concerns on the `750 insertions / 98 deletions`:
 
-1. **Scope vs. complexity trade-off:** `scanDecimalPercentages()` accounts for 73 of the 133 added lines in `src/lib/cv/cv-grounding.ts`. A maintainer may legitimately ask whether spelled decimals belong in #5461 or a follow-up PR; keeping them here prevents shipping a fix where `"twenty point five percent"` silently matches `"5%"`.
-2. **Offset-preservation invariant (maintainability risk):** Line 765 computes `text.slice(spelled.index, spelled.end + ratio.length)` against the original `text`, while `spelled.index`/`spelled.end` come from `normalized`. This is currently exact because all three transforms in `scanDecimalPercentages()` are strictly 1:1 character length (`(\d)-` → `$1 `, Unicode dash → `-`, span → `".".repeat(phrase.length)`). Future edits introducing a length-changing replacement would silently mis-slice `ungrounded` labels.
-3. **Heuristic temporal guards:** Temporal disambiguation relies on `\bat\s+one\s+$/i`, `!/\bby\s+$/i`, and `whole === 1 && /^(?:by|and|of|in)\s+/i` rather than syntactic parsing. This handles the tested prose cleanly but may miss unusual phrasings.
-4. **Equal-length masking:** Masking invalid decimal spans with `.` of identical length is clean, keeps regexes simple, and explains why `length50`–`length2500` actually got faster on candidate.
-5. **Stale draft PR #5464 body:** The current GitHub draft description still says _"All 470 CV tests passed"_ and _"Spelled decimals such as 'twenty point five percent' can still be read as five percent"_ — outdated relative to `1aa8df73` (`713` CV tests passed / `4` skipped; spelled decimals fixed). Update PR text after approval.
+1. **File growth & readability:** `src/lib/cv/cv-grounding.ts` grew from ~671 to `1,078` lines. The inlined char-code loops in `spelledNumbers()` and `spelledNumberBefore()` are substantially faster (`-50.4%` CPU, `-62.8%` allocations) and eliminate `O(n²)` scaling, but are denser to read than the original `[...matchAll()].map()` version.
+2. **Scope note on `matchUnit()` / `rawWordBefore()`:** Converting these two helpers to bounded loops stays inside `cv-grounding.ts` with identical semantics (`0` diffs on `4,146` real excerpts and `5,000` fuzz inputs), though it fixes a pre-existing `O(n²)` bottleneck outside the original #5461 symptom description. Maintainers should confirm they are happy keeping it in this PR vs splitting it out.
+3. **Offset-preservation invariant:** `findUngroundedClaims()` slices the original `text` using offsets from `normalized`. This remains safe only while every transform in `scanDecimalPercentages()` stays strictly 1:1 character length (`(\d)-` → `$1 `, Unicode dash → `-`, span → `".".repeat(phrase.length)`).
+4. **Heuristic temporal guards:** Temporal disambiguation relies on `\bat\s+one\s+$/i`, `!/\bby\s+$/i`, and `whole === 1 && /^(?:by|and|of|in)\s+/i` rather than syntactic parsing.
+5. **Regex concurrency safety:** Verified `0` `async`/`await`/`yield` in `src/lib/cv/cv-grounding.ts`. All module-level `/g` and `/y` regexes reset `lastIndex` synchronously before non-reentrant loops.
+6. **Commit hygiene note:** Commit `522cde96` has a typo in its subject (`improving perfromance`), and `qa/5461-validation-evidence` commit `0d6d7267` briefly included two `.js.map` files (removed in the unstaged working tree). No history was rewritten.
 
-## 3. Alternatives Considered
+## 3. Remaining Limitations & Unfavorable Results
 
-| Alternative                                               | Why rejected                                                                                                                                                |
-| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Regex-only patch for `per\s*cent` and single-word numbers | Would miss compound numbers (`twenty-five`), multi-word numbers (`one hundred and one`), and allow `"twenty point five percent"` to reuse `"five percent"`. |
-| LLM-based verification pass                               | Violates DevTrack's free-tier/cost constraints (extra tokens, latency, non-determinism, failure modes).                                                     |
-| Additional Redis caching of grounding results             | Unnecessary command budget overhead; grounding is pure in-memory CPU taking `<1.4 ms` for a 50-repo profile.                                                |
-| Rewriting `matchUnit` / `rawWordBefore` to remove `O(n²)` | Genuine pre-existing issue, but out of scope for #5461; separate PR recommended.                                                                            |
+All unfavorable or incomplete findings are explicitly disclosed here:
 
-## 4. Deployment Constraints
+- **Median 200-VU stress P95 increased:** `8.63 → 9.00 ms` across 10 alternating rounds (`mean 8.62 ± 1.13 → 9.84 ± 3.11 ms`, including one `R0 opt` outlier at `18.53 ms` whose cause was not independently isolated).
+- **300-VU fixed-concurrency workload slower:** `28,514 vs 33,179 req/s`, `P95 17.64 vs 12.61 ms`, `HTTP fail 6.371% vs 4.271%` on `opt` vs `upstream`.
+- **HTTP failures & dropped iterations in high-rate k6 runs:** Both `upstream` and `opt` saw HTTP failures starting at `200–500` VUs and `15k–25k/s` arrival rates (up to `11.55%` up / `9.44%` opt at `500` VUs), and `opt` dropped `102` / `268` iterations at `5k` / `15k/s` (vs `0` / `106` up; `752` vs `1,641` at `25k/s`). No OS TCP-backlog telemetry was captured, so loopback socket contention is **not** presented as a proven root cause.
+- **Cold-process peak RSS slightly higher:** Pure-runtime peak RSS is **`+1.5%` higher** (`85.05 vs 83.81 MiB`), and unprofiled TS-loader peak RSS is **`+2.0%` higher** (`134.56 vs 131.94 MiB`). Cause was not isolated via V8 space-level diagnostics.
+- **`pctWithPoint` micro-group slower:** `1.667 → 1.812 µs` (`+8.7%`, `+0.145 µs` on `38` excerpts) due to full decimal parsing work.
+- **13 pre-existing security probe failures remain:** Fullwidth/Arabic digits, zero-width/bidi/lookalike Unicode, floor rounding, metric attribution, prompt injection text, `Number.MAX_SAFE_INTEGER` precision, and `20–30 percent` ranges remain unchanged outside #5461 scope.
+- **60-minute soak test NOT completed:** Only shorter `30s` / `45s` local soaks ran.
+- **Authenticated browser E2E & live AI evals unverified:** No authenticated CV Playwright spec, credentials, or live AI keys/budget were available (`4` CV live evals skipped inside the `31` total Vitest skips).
+- **Local k6 ≠ production capacity:** All k6 figures are local loopback parser+HTTP measurements on Apple M1 Pro, not deployed Netlify capacity.
 
-- DevTrack runs on **Netlify** (Node 22) with **Upstash Redis** rate limiting and **PostgreSQL/Supabase** persistence.
-- Candidate adds **zero** Redis calls, DB queries, external API calls, or LLM calls.
-- CPU delta on the 50-repo grounding proxy (`resume50`) is ~`507 µs` per fresh generation, and CV generation is normally rate-limited (5 fresh generations/user/hour in production; 24h cache TTL, 10m fallback TTL).
-- Netlify's 30-second comment in scheduled routes does not establish a verified deadline for `/api/cv/generate`, and actual deployed instance tier/quota/billing were not inspected.
+## 4. Existing Unrelated Bugs (Out of Scope)
 
-## 5. Existing Unrelated Bugs (Out of Scope for #5461)
-
-These were observed during audit/QA and intentionally **not** fixed in this branch:
-
-- **A1a (`matchUnit` Markdown/parentheses):** Pre-existing false negatives on Markdown/parenthesized units and false positive on `*pull requests*`.
-- **A1b (`isYear`):** Skips `other` units and years `>= 2024`.
-- **Pre-existing `O(n²)` in `matchUnit` / `rawWordBefore`:** Accounts for ~97% of runtime on 2,048-word inputs (`470–484 ms` at 4,096 words on both upstream and candidate).
-- **320-digit numeric `Infinity` overflow:** Standard `NUMBER` path can emit non-finite numeric evidence on extreme inputs (4 nonfinite cases on both versions in bounds testing).
-- **Typed interface non-string `TypeError`:** Direct non-string calls to `findUngroundedClaims` throw `TypeError` on both versions.
-- **Cached description object → HTTP 500:** An invalid non-string cached description crashes prompt normalization before grounding runs (reproduced on both versions in recovery tests).
-- **`POST /api/cv/generate` request body:** Unbounded `request.json()` and client-supplied `body.analysis` handling remain separate ingestion/security concerns.
-
-## 6. Known Limitations, Scope Exclusions & Remaining Risks
-
-- **Unicode/confusable gap:** Fullwidth digits/signs (`２０%`, `20％`), Arabic-Indic digits (`٢٠٪`), zero-width joiners/spaces (`\u200b`), bidi controls (`\u202e`), and Cyrillic lookalikes (`poіnt`) bypass both upstream and candidate parsers.
-- **Numeric policy unchanged:** Downward rounding (`20%` accepted against `25%`), metric-agnostic matching (`20%` latency accepted against `20%` storage), and numeric ranges (`20–30 percent`) retain upstream behavior.
-- **Untrusted repository text:** Supporting spelled-out numbers broadens an existing trust rule — e.g., `"ninety percent"` written inside unrelated/injected repository text now supplies `90%` evidence. Grounding is a hallucination guard, not a prompt-injection security boundary.
-- **IEEE-754 precision limits:** Values beyond `Number.MAX_SAFE_INTEGER` or long decimal fractions lose precision in JavaScript `Number`.
-- **Unrun live validation:** Live Groq/AI provider responses, authenticated browser E2E, and multi-hour soak tests remain unrun. Candidate settled heap stayed higher after the 100-VU loopback spike (`42.9 MiB` vs `22.5 MiB` over a 40s soak); worth monitoring in longer soak testing if future traffic increases sharply.
-- **Higher extraction cost (resolved in optimization pass):** Initial `1aa8df73` increased extraction P50 (`+24%` to `+75%` on `profile1`–`profile50`, `+115%` on `authExtract`) and ephemeral allocations (`+42%` B/pair). Rewriting `spelledNumbers()` without intermediate token arrays, adding backward `spelledNumberBefore()` / `integerBefore()`, switching `percentageAfter()` to sticky `/iy`, switching `NUMBER.matchAll` to `NUMBER.exec()`, and guarding normalization regexes reversed the regression — beating upstream on 12/12 P50 latencies, CPU (`-22.9%`), and sampled allocations (`-29.5%`). No caching, Redis, network, or dependency changes were added.
+- **A1a (`matchUnit` Markdown/parentheses)** and **A1b (`isYear` skipping `other` units and years ≥ 2024)**.
+- **320-digit numeric `Infinity` overflow** on the existing `NUMBER` path (`nonfinite: 3` on all 3 versions in bounds tests).
+- **Cached description object → HTTP 500** in prompt normalization (before grounding).
+- **`POST /api/cv/generate` unbounded request body / client-supplied `body.analysis`**.
+- **Untrusted repository prose:** Supporting spelled-out numbers extends an existing trust rule (e.g., `"ninety percent"` in unrelated repo text now supplies `90%` evidence); grounding is not a prompt-injection boundary.
